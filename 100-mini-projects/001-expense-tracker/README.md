@@ -8,6 +8,7 @@ totals.
 ## Run it
 
 ```bash
+cd 100-mini-projects/001-expense-tracker
 python3 expense_tracker.py --file expenses.json add \
   --date 2026-03-04 --category Food --description Lunch --amount 12.50
 python3 expense_tracker.py --file expenses.json list --month 2026-03

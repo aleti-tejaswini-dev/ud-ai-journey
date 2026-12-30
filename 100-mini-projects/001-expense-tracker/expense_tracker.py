@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import tempfile
 from typing import Iterable
 
 
@@ -37,13 +38,13 @@ def parse_month(value: str | None) -> str | None:
     """Validate an optional YYYY-MM month filter."""
     if value is None:
         return None
-    if len(value) != 7 or value[4] != "-":
+    if not isinstance(value, str) or len(value) != 7 or value[4] != "-":
         raise ExpenseError("month must be in YYYY-MM format")
     try:
-        datetime.strptime(value, "%Y-%m")
-    except ValueError as exc:
+        parsed = datetime.strptime(value, "%Y-%m")
+    except (TypeError, ValueError) as exc:
         raise ExpenseError("month must be in YYYY-MM format") from exc
-    return value
+    return parsed.strftime("%Y-%m")
 
 
 def parse_amount(value: str) -> Decimal:
@@ -56,11 +57,18 @@ def parse_amount(value: str) -> Decimal:
         raise ExpenseError("amount must be a positive number")
     if amount.as_tuple().exponent < -2:
         raise ExpenseError("amount can have at most two decimal places")
-    return amount.quantize(Decimal("0.01"))
+    if amount > Decimal("9999999999999999.99"):
+        raise ExpenseError("amount is too large")
+    try:
+        return amount.quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise ExpenseError("amount is too large") from exc
 
 
 def require_text(value: str, field: str) -> str:
     """Trim and validate a required text field."""
+    if not isinstance(value, str):
+        raise ExpenseError(f"{field} must be text")
     cleaned = value.strip()
     if not cleaned:
         raise ExpenseError(f"{field} cannot be empty")
@@ -100,11 +108,14 @@ class Expense:
         missing = [name for name in required if name not in data]
         if missing:
             raise ExpenseError(f"expense is missing: {', '.join(missing)}")
+        for field in required:
+            if not isinstance(data[field], str):
+                raise ExpenseError(f"{field} must be text")
         return cls(
-            date=str(data["date"]),
-            category=str(data["category"]),
-            description=str(data["description"]),
-            amount=Decimal(str(data["amount"])),
+            date=data["date"],
+            category=data["category"],
+            description=data["description"],
+            amount=data["amount"],
         )
 
 
@@ -119,7 +130,7 @@ class ExpenseStore:
             return []
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ExpenseError(f"could not read {self.path}: {exc}") from exc
         if not isinstance(raw, list):
             raise ExpenseError("expense file must contain a JSON list")
@@ -129,12 +140,30 @@ class ExpenseStore:
             raise ExpenseError(f"invalid expense file: {exc}") from exc
 
     def save(self, expenses: Iterable[Expense]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = [expense.to_dict() for expense in expenses]
+        temporary_path: Path | None = None
         try:
-            self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f".{self.path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                json.dump(payload, temporary_file, indent=2)
+                temporary_file.write("\n")
+            temporary_path.replace(self.path)
         except OSError as exc:
             raise ExpenseError(f"could not write {self.path}: {exc}") from exc
+        finally:
+            if temporary_path is not None:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def add(self, expense: Expense) -> None:
         expenses = self.load()
@@ -142,17 +171,19 @@ class ExpenseStore:
         self.save(expenses)
 
     def find(self, category: str | None = None, month: str | None = None) -> list[Expense]:
-        category_filter = require_text(category, "category") if category else None
+        category_filter = require_text(category, "category") if category is not None else None
         month_filter = parse_month(month)
         matches = self.load()
-        if category_filter:
+        if category_filter is not None:
             matches = [item for item in matches if item.category.lower() == category_filter.lower()]
         if month_filter:
             matches = [item for item in matches if item.date.startswith(month_filter)]
         return sorted(matches, key=lambda item: (item.date, item.category.lower()))
 
     def total(self, category: str | None = None, month: str | None = None) -> Decimal:
-        return sum((item.amount for item in self.find(category, month)), Decimal("0.00"))
+        total_cents = sum(int(item.amount * 100) for item in self.find(category, month))
+        dollars, cents = divmod(total_cents, 100)
+        return Decimal(f"{dollars}.{cents:02d}")
 
 
 def build_parser() -> argparse.ArgumentParser:

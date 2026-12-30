@@ -30,7 +30,7 @@ def parse_month(value: str) -> str:
         parsed = datetime.strptime(value, MONTH_FORMAT)
     except (TypeError, ValueError) as exc:
         raise BudgetError("month must be in YYYY-MM format") from exc
-    return parsed.strftime(MONTH_FORMAT)
+    return f"{parsed.year:04d}-{parsed.month:02d}"
 
 
 def parse_date(value: str) -> str:
@@ -205,7 +205,12 @@ class BudgetBook:
         category = require_text(category, "category")
         amount = parse_amount(limit, "limit")
         data = self.load()
-        data["limits"].setdefault(month, {})[category] = format(amount, ".2f")
+        month_limits = data["limits"].setdefault(month, {})
+        category_key = category.casefold()
+        for existing_category in list(month_limits):
+            if existing_category.casefold() == category_key:
+                del month_limits[existing_category]
+        month_limits[category] = format(amount, ".2f")
         self.save(data)
         return amount
 

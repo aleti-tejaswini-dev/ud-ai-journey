@@ -44,6 +44,22 @@ class BudgetBookTests(unittest.TestCase):
         self.book.add_expense(Expense("2026-02-01", "Food", "Lunch", "90.00"))
         self.assertEqual(self.book.status("2026-01")[0].spent, Decimal("0.00"))
 
+    def test_limit_updates_are_case_insensitive(self) -> None:
+        self.book.set_limit("2026-03", "Food", "500.00")
+        self.book.set_limit("2026-03", "food", "600.00")
+        self.book.set_limit("2026-03", "Food", "700.00")
+
+        statuses = self.book.status("2026-03")
+
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].category, "Food")
+        self.assertEqual(statuses[0].limit, Decimal("700.00"))
+
+    def test_four_digit_year_is_preserved_in_saved_month(self) -> None:
+        self.book.set_limit("0206-03", "Food", "100.00")
+
+        self.assertEqual(list(self.book.load()["limits"]), ["0206-03"])
+
     def test_missing_file_starts_empty(self) -> None:
         self.assertEqual(self.book.load(), {"limits": {}, "expenses": []})
         self.assertEqual(self.book.status("2026-01"), [])

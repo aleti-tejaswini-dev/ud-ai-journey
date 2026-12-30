@@ -143,11 +143,21 @@ class ValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(BudgetError, "could not lock"):
                     book.set_limit("2026-01", "Food", "100")
 
+    def test_lock_budget_errors_are_not_double_wrapped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            book = BudgetBook(Path(directory) / "budget.json")
+            with mock.patch("budget_planner._lock_file", side_effect=BudgetError("lock failed")):
+                with self.assertRaisesRegex(BudgetError, "^lock failed$"):
+                    book.set_limit("2026-01", "Food", "100")
+
     def test_symlink_path_resolves_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "target.json"
             link = Path(directory) / "budget.json"
-            link.symlink_to(target)
+            try:
+                link.symlink_to(target)
+            except OSError as exc:
+                self.skipTest(f"symlinks are unavailable: {exc}")
 
             book = BudgetBook(link)
             book.set_limit("2026-01", "Food", "100")

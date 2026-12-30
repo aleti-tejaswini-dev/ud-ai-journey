@@ -19,12 +19,11 @@ if os.name == "nt":
 
     def _lock_file(lock_file: Any) -> None:
         lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
         if lock_file.read(1) == b"":
             lock_file.seek(0)
             lock_file.write(b"\0")
             lock_file.flush()
-        lock_file.seek(0)
-        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
 
     def _unlock_file(lock_file: Any) -> None:
         lock_file.seek(0)
@@ -211,6 +210,8 @@ class BudgetBook:
                     yield
                 finally:
                     _unlock_file(lock_file)
+        except BudgetError:
+            raise
         except (OSError, ValueError) as exc:
             raise BudgetError(f"could not lock {self.path}: {exc}") from exc
 

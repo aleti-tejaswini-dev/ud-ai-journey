@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
+import os
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -13,6 +13,30 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+
+if os.name == "nt":
+    import msvcrt
+
+    def _lock_file(lock_file: Any) -> None:
+        lock_file.seek(0)
+        if lock_file.read(1) == b"":
+            lock_file.seek(0)
+            lock_file.write(b"\0")
+            lock_file.flush()
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+
+    def _unlock_file(lock_file: Any) -> None:
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock_file(lock_file: Any) -> None:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+
+    def _unlock_file(lock_file: Any) -> None:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 MONTH_FORMAT = "%Y-%m"
@@ -140,7 +164,10 @@ class BudgetBook:
     """Persist limits and expenses in one JSON file."""
 
     def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
+        try:
+            self.path = Path(path).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise BudgetError(f"could not resolve {path}: {exc}") from exc
 
     def _empty(self) -> dict[str, Any]:
         return {"limits": {}, "expenses": []}
@@ -175,16 +202,16 @@ class BudgetBook:
 
     @contextmanager
     def _write_lock(self):
-        lock_path = self.path.with_name(f".{self.path.name}.lock")
         try:
+            lock_path = self.path.with_name(f".{self.path.name}.lock")
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with lock_path.open("a+", encoding="utf-8") as lock_file:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            with lock_path.open("a+b") as lock_file:
+                _lock_file(lock_file)
                 try:
                     yield
                 finally:
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        except OSError as exc:
+                    _unlock_file(lock_file)
+        except (OSError, ValueError) as exc:
             raise BudgetError(f"could not lock {self.path}: {exc}") from exc
 
     def save(self, data: dict[str, Any]) -> None:

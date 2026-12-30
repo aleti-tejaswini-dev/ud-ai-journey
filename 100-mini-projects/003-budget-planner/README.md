@@ -23,6 +23,7 @@ Food: spent 420.00 / limit 500.00 | remaining 80.00 | NEAR LIMIT
 
 Categories with spending but no configured limit are shown as `NO LIMIT`.
 Invalid dates, months, amounts and blank text produce readable errors.
+Updates use an inter-process file lock on both POSIX and Windows systems.
 
 ## Test it
 

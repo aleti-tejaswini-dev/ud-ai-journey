@@ -1,5 +1,4 @@
 import contextlib
-import fcntl
 import io
 import tempfile
 import unittest
@@ -67,13 +66,34 @@ class BudgetBookTests(unittest.TestCase):
         self.assertEqual(self.book.status("2026-01"), [])
 
     def test_updates_hold_an_exclusive_lock_for_read_modify_write(self) -> None:
-        with mock.patch("budget_planner.fcntl.flock") as flock:
+        events: list[str] = []
+        original_load = self.book.load
+        original_save = self.book.save
+
+        def record_load():
+            events.append("load")
+            return original_load()
+
+        def record_save(data):
+            events.append("save")
+            return original_save(data)
+
+        def record_lock(_lock_file):
+            events.append("lock")
+
+        def record_unlock(_lock_file):
+            events.append("unlock")
+
+        with (
+            mock.patch("budget_planner._lock_file", side_effect=record_lock),
+            mock.patch("budget_planner._unlock_file", side_effect=record_unlock),
+            mock.patch.object(self.book, "load", side_effect=record_load),
+            mock.patch.object(self.book, "save", side_effect=record_save),
+        ):
             self.book.set_limit("2026-01", "Food", "100.00")
             self.book.add_expense(Expense("2026-01-03", "Food", "Lunch", "12.00"))
 
-        self.assertEqual(flock.call_count, 4)
-        flock.assert_any_call(mock.ANY, fcntl.LOCK_EX)
-        flock.assert_any_call(mock.ANY, fcntl.LOCK_UN)
+        self.assertEqual(events, ["lock", "load", "save", "unlock", "lock", "load", "save", "unlock"])
 
 
 class ValidationTests(unittest.TestCase):
@@ -115,6 +135,25 @@ class ValidationTests(unittest.TestCase):
             with mock.patch.object(Path, "exists", side_effect=OSError("invalid path")):
                 with self.assertRaisesRegex(BudgetError, "could not read"):
                     BudgetBook(path).load()
+
+    def test_invalid_lock_path_is_wrapped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            book = BudgetBook(Path(directory) / "budget.json")
+            with mock.patch.object(Path, "with_name", side_effect=ValueError("invalid path")):
+                with self.assertRaisesRegex(BudgetError, "could not lock"):
+                    book.set_limit("2026-01", "Food", "100")
+
+    def test_symlink_path_resolves_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.json"
+            link = Path(directory) / "budget.json"
+            link.symlink_to(target)
+
+            book = BudgetBook(link)
+            book.set_limit("2026-01", "Food", "100")
+
+            self.assertEqual(book.path, target.resolve())
+            self.assertEqual(BudgetBook(target).load()["limits"]["2026-01"]["Food"], "100.00")
 
 
 class CategoryStatusTests(unittest.TestCase):

@@ -1,9 +1,11 @@
 import contextlib
+import fcntl
 import io
 import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 from budget_planner import BudgetBook, BudgetError, CategoryStatus, Expense, main, parse_month
 
@@ -64,6 +66,15 @@ class BudgetBookTests(unittest.TestCase):
         self.assertEqual(self.book.load(), {"limits": {}, "expenses": []})
         self.assertEqual(self.book.status("2026-01"), [])
 
+    def test_updates_hold_an_exclusive_lock_for_read_modify_write(self) -> None:
+        with mock.patch("budget_planner.fcntl.flock") as flock:
+            self.book.set_limit("2026-01", "Food", "100.00")
+            self.book.add_expense(Expense("2026-01-03", "Food", "Lunch", "12.00"))
+
+        self.assertEqual(flock.call_count, 4)
+        flock.assert_any_call(mock.ANY, fcntl.LOCK_EX)
+        flock.assert_any_call(mock.ANY, fcntl.LOCK_UN)
+
 
 class ValidationTests(unittest.TestCase):
     def test_bad_month_is_rejected(self) -> None:
@@ -89,6 +100,21 @@ class ValidationTests(unittest.TestCase):
             path.write_text("not json", encoding="utf-8")
             with self.assertRaisesRegex(BudgetError, "could not read"):
                 BudgetBook(path).load()
+
+    def test_huge_json_integer_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.json"
+            path.write_text('{"limits":{},"expenses":[]}', encoding="utf-8")
+            with mock.patch("budget_planner.json.loads", side_effect=ValueError("integer string conversion limit")):
+                with self.assertRaisesRegex(BudgetError, "could not read"):
+                    BudgetBook(path).load()
+
+    def test_path_exists_errors_are_wrapped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "budget.json"
+            with mock.patch.object(Path, "exists", side_effect=OSError("invalid path")):
+                with self.assertRaisesRegex(BudgetError, "could not read"):
+                    BudgetBook(path).load()
 
 
 class CategoryStatusTests(unittest.TestCase):

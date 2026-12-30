@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -144,11 +146,11 @@ class BudgetBook:
         return {"limits": {}, "expenses": []}
 
     def load(self) -> dict[str, Any]:
-        if not self.path.exists():
-            return self._empty()
         try:
+            if not self.path.exists():
+                return self._empty()
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise BudgetError(f"could not read {self.path}: {exc}") from exc
         if not isinstance(data, dict):
             raise BudgetError("budget file must contain a JSON object")
@@ -170,6 +172,20 @@ class BudgetBook:
             clean_limits[month] = clean_categories
         clean_expenses = [Expense.from_dict(item) for item in expenses]
         return {"limits": clean_limits, "expenses": clean_expenses}
+
+    @contextmanager
+    def _write_lock(self):
+        lock_path = self.path.with_name(f".{self.path.name}.lock")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a+", encoding="utf-8") as lock_file:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        except OSError as exc:
+            raise BudgetError(f"could not lock {self.path}: {exc}") from exc
 
     def save(self, data: dict[str, Any]) -> None:
         payload = {
@@ -204,20 +220,22 @@ class BudgetBook:
         month = parse_month(month)
         category = require_text(category, "category")
         amount = parse_amount(limit, "limit")
-        data = self.load()
-        month_limits = data["limits"].setdefault(month, {})
-        category_key = category.casefold()
-        for existing_category in list(month_limits):
-            if existing_category.casefold() == category_key:
-                del month_limits[existing_category]
-        month_limits[category] = format(amount, ".2f")
-        self.save(data)
+        with self._write_lock():
+            data = self.load()
+            month_limits = data["limits"].setdefault(month, {})
+            category_key = category.casefold()
+            for existing_category in list(month_limits):
+                if existing_category.casefold() == category_key:
+                    del month_limits[existing_category]
+            month_limits[category] = format(amount, ".2f")
+            self.save(data)
         return amount
 
     def add_expense(self, expense: Expense) -> None:
-        data = self.load()
-        data["expenses"].append(expense)
-        self.save(data)
+        with self._write_lock():
+            data = self.load()
+            data["expenses"].append(expense)
+            self.save(data)
 
     def status(self, month: str) -> list[CategoryStatus]:
         month = parse_month(month)

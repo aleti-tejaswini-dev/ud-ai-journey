@@ -13,6 +13,7 @@ class BillError(ValueError):
 
 
 MAX_CENTS = 10**15
+MAX_AMOUNT = Decimal("10000000000000.00")
 MAX_TIP_PERCENT = Decimal("1000")
 
 
@@ -35,9 +36,9 @@ def parse_money(value: str, field: str, *, allow_zero: bool = False) -> int:
         raise BillError(f"{field} must be {requirement}")
     if amount.as_tuple().exponent < -2:
         raise BillError(f"{field} can have at most two decimal places")
-    cents = int((amount * 100).to_integral_value(rounding=ROUND_HALF_UP))
-    if cents > MAX_CENTS:
+    if amount > MAX_AMOUNT:
         raise BillError(f"{field} is too large")
+    cents = int((amount * 100).to_integral_value(rounding=ROUND_HALF_UP))
     return cents
 
 
@@ -130,11 +131,17 @@ class BillSplit:
         return self.subtotal_cents + self.tip_cents
 
     def shares_cents(self) -> tuple[tuple[Participant, int], ...]:
-        """Allocate every cent using weighted shares and largest remainders."""
+        """Allocate cents by largest remainder, breaking ties by input order."""
         total_weight = sum(person.weight for person in self.participants)
-        allocations = [self.total_cents * person.weight // total_weight for person in self.participants]
+        numerators = [self.total_cents * person.weight for person in self.participants]
+        allocations = [numerator // total_weight for numerator in numerators]
+        remainders = [numerator % total_weight for numerator in numerators]
         remaining = self.total_cents - sum(allocations)
-        for index in range(remaining):
+        largest_remainder_order = sorted(
+            range(len(self.participants)),
+            key=lambda index: (-remainders[index], index),
+        )
+        for index in largest_remainder_order[:remaining]:
             allocations[index] += 1
         return tuple(zip(self.participants, allocations))
 

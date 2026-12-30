@@ -45,6 +45,11 @@ class BillSplitTests(unittest.TestCase):
         self.assertEqual(bill.shares_cents(), ((Participant("A", 1), 334), (Participant("B", 1), 333), (Participant("C", 1), 333)))
         self.assertEqual(sum(amount for _, amount in bill.shares_cents()), bill.total_cents)
 
+    def test_remainder_cent_goes_to_largest_fractional_remainder(self) -> None:
+        bill = BillSplit.from_inputs("1.00", "0", "A=1,B=2")
+
+        self.assertEqual(bill.shares_cents(), ((Participant("A", 1), 33), (Participant("B", 2), 67)))
+
     def test_zero_amount_is_rejected(self) -> None:
         with self.assertRaisesRegex(BillError, "positive"):
             BillSplit.from_inputs("0", "10", "Alice=1,Bob=1")
@@ -60,6 +65,14 @@ class BillSplitTests(unittest.TestCase):
     def test_large_tip_rounds_to_the_nearest_cent(self) -> None:
         bill = BillSplit.from_inputs("10.00", "12.5", "Alice=1,Bob=1")
         self.assertEqual(cents_to_decimal(bill.tip_cents), Decimal("1.25"))
+
+    def test_absurd_amount_returns_a_readable_cli_error(self) -> None:
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            result = main(["--amount", "1e999999", "--people", "A=1,B=1"])
+
+        self.assertEqual(result, 2)
+        self.assertIn("amount is too large", errors.getvalue())
 
 
 class CommandLineTests(unittest.TestCase):
